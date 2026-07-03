@@ -39,6 +39,7 @@ const AUTH_ENDPOINT = "https://login.microsoftonline.com/common/oauth2/v2.0/auth
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const WORKSPACE_DIR = resolve(SCRIPT_DIR, "data");
+const TOKENS_DIR = resolve(WORKSPACE_DIR, "tokens");
 const DEFAULT_INPUT_FILE = resolve(WORKSPACE_DIR, "accounts.txt");
 const OUTPUT_FILE = resolve(WORKSPACE_DIR, "tokens-out.txt");
 const IMPORT_OUTPUT_FILE = resolve(WORKSPACE_DIR, "tokens-import.txt");
@@ -159,6 +160,7 @@ function appendLine(path: string, line: string): void {
 
 function ensureWorkspaceDir(): void {
   mkdirSync(WORKSPACE_DIR, { recursive: true });
+  mkdirSync(TOKENS_DIR, { recursive: true });
 }
 
 function browserLaunchArgs(options: { allowAutomationMasking?: boolean } = {}) {
@@ -166,8 +168,28 @@ function browserLaunchArgs(options: { allowAutomationMasking?: boolean } = {}) {
   return [
     ...(allowAutomationMasking ? ["--disable-blink-features=AutomationControlled"] : []),
     "--disable-quic",
-    "--disable-features=UseDnsHttpsSvcbAlpn",
+    "--disable-features=UseDnsHttpsSvcbAlpn,AutofillServerCommunication,PasswordManagerOnboarding,PasswordManagerRedesign,PasswordImport",
+    "--disable-save-password-bubble",
+    "--disable-single-click-autofill",
+    "--disable-autofill-keyboard-accessory-view",
   ];
+}
+
+async function hardenBrowserContext(context: BrowserContext): Promise<void> {
+  const page = await context.newPage();
+  const client = await context.newCDPSession(page);
+  await client.send("Runtime.evaluate", {
+    expression: `
+      try {
+        chrome.settingsPrivate?.setPref?.('credentials_enable_service', false);
+        chrome.settingsPrivate?.setPref?.('profile.password_manager_enabled', false);
+        chrome.settingsPrivate?.setPref?.('autofill.profile_enabled', false);
+        chrome.settingsPrivate?.setPref?.('autofill.credit_card_enabled', false);
+      } catch (_) {}
+    `,
+    awaitPromise: false,
+  }).catch(() => undefined);
+  await page.close().catch(() => undefined);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -400,6 +422,32 @@ async function waitForLoginEntry(page: Page): Promise<"email" | "password" | "oa
   throw new Error("page_changed: 授权页未进入邮箱、密码或 OAuth redirect 状态");
 }
 
+type PostLoginState = "password" | "security_info_prompt" | "passkey_setup" | "stay_signed_in" | "consent" | "oauth_redirect";
+
+async function waitForPostEmailState(page: Page): Promise<PostLoginState> {
+  for (let attempt = 0; attempt < 90; attempt++) {
+    const state = await currentPageState(page);
+    assertPageCanContinue(state);
+
+    if (state.state === "oauth_redirect") return "oauth_redirect";
+    if (await page.locator(PASSWORD_INPUT_SELECTOR).isVisible({ timeout: 250 }).catch(() => false)) {
+      return "password";
+    }
+    if (
+      state.state === "security_info_prompt" ||
+      state.state === "passkey_setup" ||
+      state.state === "stay_signed_in" ||
+      state.state === "consent"
+    ) {
+      return state.state;
+    }
+
+    await page.waitForTimeout(1_000);
+  }
+
+  throw new Error("page_changed: 提交邮箱后未进入密码页或 OAuth 后续确认页");
+}
+
 async function waitForCodeOrTimeout(
   codePromise: Promise<string>,
   timeoutMs: number
@@ -479,11 +527,13 @@ function watchRedirectCode(page: Page, timeoutMs = 90_000): { promise: Promise<s
 
 async function oauthLogin(
   context: BrowserContext,
-  account: Account
+  account: Account,
+  options: { securityInfoRetryUsed?: boolean } = {}
 ): Promise<{ code: string; codeVerifier: string }> {
   const pkce = createPkcePair();
   const page = await context.newPage();
   let cancelRedirect: (() => void) | undefined;
+  let skippedSecurityInfo = false;
 
   try {
     console.log("  [1] 打开授权页...");
@@ -506,42 +556,75 @@ async function oauthLogin(
       throw new Error(`OAuth redirect 错误: ${parsed?.message || "未返回 code"}`);
     }
 
+    let postLoginState: Exclude<PostLoginState, "password" | "oauth_redirect"> | null = null;
+
     if (entry === "email") {
       console.log("  [2a] 填邮箱...");
       await domFill(page, EMAIL_INPUT_SELECTOR, account.email);
       await page.waitForTimeout(500);
       await clickPrimaryButton(page, "提交邮箱");
 
-      // 关键：等密码框出现，确保页面导航完成，防止 context destroyed
-      console.log("  [3] 等密码框...");
-      await page.waitForSelector(PASSWORD_INPUT_SELECTOR, { state: "visible", timeout: 60_000 });
+      console.log("  [3] 等密码框或 OAuth 后续确认页...");
+      const nextState = await waitForPostEmailState(page);
+      if (nextState === "oauth_redirect") {
+        const parsed = parseOAuthRedirect(page.url());
+        if (parsed?.type === "code") return { code: parsed.code, codeVerifier: pkce.codeVerifier };
+        throw new Error(`OAuth redirect 错误: ${parsed?.message || "未返回 code"}`);
+      }
+      if (nextState === "password") {
+        console.log("  [3] 已进入密码页...");
+      } else {
+        postLoginState = nextState;
+        console.log(`  [3] 已进入 OAuth 后续确认页: ${nextState}`);
+      }
     } else {
       console.log("  [3] 已进入密码页...");
     }
 
-    assertPageCanContinue(await currentPageState(page));
-
-    await domFill(page, PASSWORD_INPUT_SELECTOR, account.password);
-    await page.waitForTimeout(500);
     const redirectWatcher = watchRedirectCode(page, 90_000);
     cancelRedirect = redirectWatcher.cancel;
     const codePromise = redirectWatcher.promise;
-    const passwordClicked = await clickFirstVisible(page, PASSWORD_BUTTON_SELECTORS);
-    if (!passwordClicked) throw new Error("提交密码: 未找到密码提交按钮");
+
+    if (!postLoginState) {
+      assertPageCanContinue(await currentPageState(page));
+      await domFill(page, PASSWORD_INPUT_SELECTOR, account.password);
+      await page.waitForTimeout(500);
+      const passwordClicked = await clickFirstVisible(page, PASSWORD_BUTTON_SELECTORS);
+      if (!passwordClicked) throw new Error("提交密码: 未找到密码提交按钮");
+      await dismissWindowsPasskeyPromptWithRetry();
+    }
 
     // 步骤3: 密码提交后，可能出“保持登录”、OAuth 同意页，也可能直接 redirect。
     console.log("  [4] 等待 redirect 或后续确认页...");
-    for (let attempt = 0; attempt < 45; attempt++) {
+    for (let attempt = 0; attempt < 90; attempt++) {
+      if (attempt % 3 === 0 && await dismissWindowsPasskeyPrompt()) {
+        console.log("  [4a] cancelled Windows passkey save prompt");
+      }
+
       const code = await waitForCodeOrTimeout(codePromise, 2_000);
       if (code) return { code, codeVerifier: pkce.codeVerifier };
 
       const state = await currentPageState(page);
       console.log(`  [4] 当前页面状态: ${state.state}`);
+      if (
+        state.state === "error" &&
+        skippedSecurityInfo &&
+        !options.securityInfoRetryUsed &&
+        state.issue?.includes("access_denied")
+      ) {
+        console.log("  [4b] 跳过安全信息后授权链路被中断，重新打开 OAuth 授权页...");
+        cancelRedirect?.();
+        await page.close().catch(() => {});
+        return oauthLogin(context, account, { securityInfoRetryUsed: true });
+      }
       assertPageCanContinue(state);
 
       if (state.state === "security_info_prompt") {
         const clicked = await clickFirstVisible(page, SECURITY_INFO_SKIP_SELECTORS, 2_000);
-        if (clicked) console.log(`  [4a] 点击跳过安全信息提示: ${clicked}`);
+        if (clicked) {
+          skippedSecurityInfo = true;
+          console.log(`  [4a] 点击跳过安全信息提示: ${clicked}`);
+        }
       } else if (state.state === "passkey_setup") {
         const clicked = await clickExactButtonText(page, ["下一步", "Next"], 2_000);
         if (clicked) console.log(`  [4a] 点击通行密钥设置下一步: ${clicked}`);
@@ -611,45 +694,43 @@ async function exchangeCode(code: string, codeVerifier: string): Promise<string>
   return json.refresh_token;
 }
 
-// ── 主流程 ────────────────────────────────────────────
-async function main() {
-  ensureWorkspaceDir();
-  const options = parseArgs(process.argv.slice(2));
+// ── 服务函数（供 Web API 调用）────────────────────────
+export interface BatchProgress {
+  total: number;
+  processed: number;
+  succeeded: number;
+  failed: number;
+  currentEmail: string | null;
+  done: boolean;
+}
 
+export async function runBatch(
+  accounts: Account[],
+  onProgress?: (progress: BatchProgress) => void
+): Promise<BatchProgress> {
   if (!CLIENT_ID) {
-    console.error("缺少 MS_CLIENT_ID 环境变量。请在 .env 中设置 Azure 应用的 Client ID。");
-    console.error("注册步骤见 ms-oauth-tokens/ms-oauth-tokens-readme.md");
-    process.exit(1);
+    throw new Error("缺少 MS_CLIENT_ID 环境变量。请在 .env 中设置 Azure 应用的 Client ID。");
+  }
+  if (accounts.length === 0) {
+    throw new Error("没有有效账号。格式: email----password");
   }
 
-  const accounts = readAccounts(options.inputFile);
-  if (accounts.length === 0) {
-    console.error("输入文件中没有有效账号。格式: email----password");
-    process.exit(1);
-  }
+  ensureWorkspaceDir();
 
   const state = readState(STATE_FILE);
   const done = readDoneEmails(OUTPUT_FILE);
   const todo = selectAccountsToProcess(accounts, done, {
     state,
     now: new Date(),
-    retryFailed: options.retryFailed,
-    maxAccounts: options.maxAccounts,
-    maxAttempts: options.maxAttempts,
-    maxAttemptsPerDay: options.maxAttemptsPerDay,
+    retryFailed: false,
+    maxAttempts: DEFAULT_MAX_ATTEMPTS,
+    maxAttemptsPerDay: DEFAULT_MAX_ATTEMPTS_PER_DAY,
   });
 
-  console.log(`共 ${accounts.length} 个账号，已完成 ${done.size} 个，本次待处理 ${todo.length} 个`);
-  console.log(`状态文件: ${STATE_FILE}`);
-  if (options.dryRun) {
-    console.log("dry-run 模式，不会启动浏览器或写入结果。");
-    for (const account of todo) console.log(`  WOULD_PROCESS ${account.email}`);
-    return;
-  }
-
   if (todo.length === 0) {
-    console.log("没有需要处理的账号。失败账号默认不会重试；如确认要重试，请加 --retry-failed。");
-    return;
+    const empty: BatchProgress = { total: 0, processed: 0, succeeded: 0, failed: 0, currentEmail: null, done: true };
+    onProgress?.(empty);
+    return empty;
   }
 
   const browser = await chromium.launch({
@@ -658,19 +739,31 @@ async function main() {
     args: browserLaunchArgs({ allowAutomationMasking: false }),
   });
 
-  let okCount = 0;
-  let failCount = 0;
+  let succeeded = 0;
+  let failed = 0;
 
   try {
-    for (const account of todo) {
+    for (let i = 0; i < todo.length; i++) {
+      const account = todo[i];
       const email = normalizeEmail(account.email);
+
+      onProgress?.({
+        total: todo.length,
+        processed: i,
+        succeeded,
+        failed,
+        currentEmail: email,
+        done: false,
+      });
+
       const context = await browser.newContext();
+      await hardenBrowserContext(context);
       try {
-        console.log(`处理中: ${email} ...`);
         const { code, codeVerifier } = await oauthLogin(context, { ...account, email });
         const refreshToken = await exchangeCode(code, codeVerifier);
         appendLine(OUTPUT_FILE, formatTokenOutputLine(email, account.password, CLIENT_ID!, refreshToken));
         appendLine(IMPORT_OUTPUT_FILE, formatTokenImportLine(CLIENT_ID!, refreshToken));
+        writeFileSync(resolve(TOKENS_DIR, `${email}__ms-oauth-refresh-token.txt`), formatTokenOutputLine(email, account.password, CLIENT_ID!, refreshToken) + "\n", "utf8");
         const attemptAt = new Date().toISOString();
         const previous = state.accounts[email];
         state.accounts[email] = {
@@ -680,8 +773,7 @@ async function main() {
           attemptHistory: [...(previous?.attemptHistory ?? []), attemptAt],
         };
         writeState(STATE_FILE, state);
-        console.log(`  OK   ${email}`);
-        okCount++;
+        succeeded++;
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         const classification = classifyTokenFailure(msg);
@@ -689,7 +781,7 @@ async function main() {
         const attemptAt = now.toISOString();
         const previous = state.accounts[email];
         const next = classification.status === "cooldown"
-          ? nextRetryAt(now, options.cooldownMinutes)
+          ? nextRetryAt(now, DEFAULT_COOLDOWN_MINUTES)
           : undefined;
         state.accounts[email] = {
           status: classification.status,
@@ -702,9 +794,7 @@ async function main() {
         };
         writeState(STATE_FILE, state);
         appendLine(ERROR_FILE, `${email}----${classification.type}----${msg}`);
-        console.error(`  FAIL ${email}: [${classification.type}] ${msg}`);
-        if (next) console.error(`  下次可重试时间: ${next}`);
-        failCount++;
+        failed++;
       } finally {
         await context.close();
         await sleep(ACCOUNT_DELAY_MS);
@@ -715,8 +805,64 @@ async function main() {
     await browser.close();
   }
 
-  console.log(`\n完成: 成功 ${okCount}，失败 ${failCount}`);
-  if (failCount > 0) console.log(`失败详情见 ${ERROR_FILE}`);
+  const result: BatchProgress = {
+    total: todo.length,
+    processed: todo.length,
+    succeeded,
+    failed,
+    currentEmail: null,
+    done: true,
+  };
+  onProgress?.(result);
+  return result;
+}
+
+/** 读取当前状态文件，供 Web 页面展示账号状态用 */
+export function readTokenState(): TokenStateFile {
+  ensureWorkspaceDir();
+  return readState(STATE_FILE);
+}
+
+// ── CLI 入口 ─────────────────────────────────────────
+async function main() {
+  const options = parseArgs(process.argv.slice(2));
+
+  if (!CLIENT_ID) {
+    console.error("缺少 MS_CLIENT_ID 环境变量。请在 .env 中设置 Azure 应用的 Client ID。");
+    process.exit(1);
+  }
+
+  const accounts = readAccounts(options.inputFile);
+  if (accounts.length === 0) {
+    console.error("输入文件中没有有效账号。格式: email----password");
+    process.exit(1);
+  }
+
+  if (options.dryRun) {
+    const state = readState(STATE_FILE);
+    const done = readDoneEmails(OUTPUT_FILE);
+    const todo = selectAccountsToProcess(accounts, done, {
+      state,
+      now: new Date(),
+      retryFailed: options.retryFailed,
+      maxAccounts: options.maxAccounts,
+      maxAttempts: options.maxAttempts,
+      maxAttemptsPerDay: options.maxAttemptsPerDay,
+    });
+    console.log(`共 ${accounts.length} 个账号，已完成 ${done.size} 个，本次待处理 ${todo.length} 个`);
+    console.log("dry-run 模式，不会启动浏览器或写入结果。");
+    for (const account of todo) console.log(`  WOULD_PROCESS ${account.email}`);
+    return;
+  }
+
+  const result = await runBatch(accounts, (p) => {
+    if (!p.done) {
+      console.log(`进度: ${p.processed}/${p.total} 成功 ${p.succeeded} 失败 ${p.failed} 当前: ${p.currentEmail}`);
+    }
+  });
+
+  console.log(`\n完成: 成功 ${result.succeeded}，失败 ${result.failed}`);
+  if (result.failed > 0) console.log(`失败详情见 ${ERROR_FILE}`);
   console.log(`兼容结果见 ${OUTPUT_FILE}`);
   console.log(`导入格式见 ${IMPORT_OUTPUT_FILE}`);
 }

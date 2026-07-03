@@ -530,17 +530,20 @@ test("windowsPasskeyPromptTitles covers Chinese and English Windows Security pro
     "Windows \u5b89\u5168\u4e2d\u5fc3",
     "Windows Security",
     "\u4fdd\u5b58\u901a\u884c\u5bc6\u94a5",
+    "\u901a\u884c\u5bc6\u94a5",
+    "login.microsoft.com \u7684\u901a\u884c\u5bc6\u94a5",
     "Save passkey",
+    "Passkey",
   ]);
 });
 
 test("windowsPasskeyCancelButtonNames covers Chinese and English cancel buttons", () => {
-  assert.deepEqual(windowsPasskeyCancelButtonNames(), ["\u53d6\u6d88", "Cancel"]);
+  assert.deepEqual(windowsPasskeyCancelButtonNames(), ["\u53d6\u6d88", "Cancel", "\u4e0d\u4fdd\u5b58", "Don\u2019t save", "Don't save"]);
 });
 
 test("passkeyPromptDismissPolicy waits long enough for delayed Windows prompt", () => {
   assert.deepEqual(passkeyPromptDismissPolicy(), {
-    maxMs: 15_000,
-    pollMs: 500,
+    maxMs: 45_000,
+    pollMs: 250,
   });
 });

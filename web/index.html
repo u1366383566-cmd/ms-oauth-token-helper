@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MS OAuth Token Helper</title>
+<style>
+:root {
+  --bg: #fafafa;
+  --card-bg: #ffffff;
+  --border: #e5e7eb;
+  --text: #1f2937;
+  --text-muted: #6b7280;
+  --primary: #3b82f6;
+  --primary-hover: #2563eb;
+  --success: #10b981;
+  --danger: #ef4444;
+  --warning: #f59e0b;
+  --radius: 12px;
+  --spacing: 24px;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.6;
+  min-height: 100vh;
+}
+
+.container {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 40px 20px;
+}
+
+/* ── 页头 ── */
+.header { text-align: center; margin-bottom: 32px; }
+.header h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.5px; }
+.header p { font-size: 14px; color: var(--text-muted); margin-top: 4px; }
+
+/* ── 卡片 ── */
+.card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--spacing);
+  margin-bottom: 20px;
+}
+.card-title {
+  font-size: 16px;
+  font-weight: 600;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.card-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+/* ── 文件上传 + 文本框 ── */
+.upload-row { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }
+.file-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--text-muted);
+  transition: border-color 0.15s;
+}
+.file-label:hover { border-color: var(--primary); color: var(--primary); }
+.file-label input[type=file] { display: none; }
+.file-name { font-size: 13px; color: var(--text-muted); }
+
+textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: "Cascadia Code", "Consolas", monospace;
+  font-size: 13px;
+  resize: vertical;
+  outline: none;
+  transition: border-color 0.15s;
+}
+textarea:focus { border-color: var(--primary); }
+
+/* ── 按钮 ── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 24px;
+  border: none;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.btn-primary { background: var(--primary); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-outline { background: transparent; border: 1px solid var(--border); color: var(--text); }
+.btn-outline:hover { border-color: var(--primary); color: var(--primary); }
+.btn-sm { padding: 6px 14px; font-size: 13px; }
+
+/* ── 账号表格 ── */
+.table-wrap { overflow-x: auto; margin-bottom: 12px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+th { font-weight: 600; color: var(--text-muted); font-size: 13px; }
+td { color: var(--text); }
+.table-summary { font-size: 13px; color: var(--text-muted); margin-bottom: 16px; }
+
+/* ── 状态标签 ── */
+.badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.badge-success { background: #d1fae5; color: #065f46; }
+.badge-danger { background: #fee2e2; color: #991b1b; }
+.badge-cooldown { background: #fef3c7; color: #92400e; }
+.badge-pending { background: #f3f4f6; color: #6b7280; }
+
+/* ── 进度条 ── */
+.progress-info { display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 8px; }
+.progress-bar {
+  height: 8px;
+  background: var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+.progress-fill {
+  height: 100%;
+  background: var(--primary);
+  border-radius: 4px;
+  transition: width 0.3s ease;
+}
+.progress-stats { display: flex; gap: 24px; font-size: 14px; }
+.stat-success { color: var(--success); font-weight: 600; }
+.stat-fail { color: var(--danger); font-weight: 600; }
+
+/* ── 结果文件 ── */
+.result-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.result-item:last-child { border-bottom: none; }
+.result-name { font-family: "Cascadia Code", "Consolas", monospace; font-size: 14px; }
+.result-size { font-size: 13px; color: var(--text-muted); }
+
+/* ── 提示 ── */
+.empty-hint { text-align: center; color: var(--text-muted); font-size: 14px; padding: 20px 0; }
+.hidden { display: none; }
+
+/* ── toast ── */
+.toast {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  padding: 12px 20px;
+  border-radius: 8px;
+  font-size: 14px;
+  z-index: 1000;
+  opacity: 0;
+  transform: translateY(10px);
+  transition: all 0.2s;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+.toast-error { background: var(--danger); color: #fff; }
+.toast-success { background: var(--success); color: #fff; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>MS OAuth Token Helper</h1>
+    <p>Microsoft OAuth refresh token 批量辅助工具</p>
+  </div>
+
+  <!-- 卡片 1：导入账号 -->
+  <div class="card">
+    <div class="card-title"><span class="card-step">1</span> 导入账号</div>
+    <div class="upload-row">
+      <label class="file-label">
+        <input type="file" id="fileInput" accept=".txt,.csv">
+        选择文件
+      </label>
+      <span class="file-name" id="fileName"></span>
+    </div>
+    <textarea id="textInput" placeholder="每行格式: email----password&#10;也支持 Tab 分隔&#10;空行和 # 开头的行会被忽略"></textarea>
+    <div style="margin-top: 12px;">
+      <button class="btn btn-outline btn-sm" onclick="parseAccounts()">解析预览</button>
+    </div>
+  </div>
+
+  <!-- 卡片 2：账号预览 -->
+  <div class="card hidden" id="previewCard">
+    <div class="card-title"><span class="card-step">2</span> 账号预览</div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>邮箱</th>
+            <th>状态</th>
+            <th>Token 文件</th>
+            <th>上次结果</th>
+            <th>尝试次数</th>
+          </tr>
+        </thead>
+        <tbody id="accountTbody"></tbody>
+      </table>
+    </div>
+    <div class="table-summary" id="tableSummary"></div>
+    <button class="btn btn-primary" id="runBtn" onclick="startBatch()">开始处理</button>
+  </div>
+
+  <!-- 卡片 3：处理进度 -->
+  <div class="card hidden" id="progressCard">
+    <div class="card-title"><span class="card-step">3</span> 处理进度</div>
+    <div class="progress-info">
+      <span id="progressText">准备中...</span>
+      <span id="progressPercent">0%</span>
+    </div>
+    <div class="progress-bar"><div class="progress-fill" id="progressFill" style="width: 0%"></div></div>
+    <div class="progress-stats">
+      <span>成功 <span class="stat-success" id="statSuccess">0</span></span>
+      <span>失败 <span class="stat-fail" id="statFail">0</span></span>
+    </div>
+  </div>
+
+  <!-- 卡片 4：获取结果 -->
+  <div class="card hidden" id="resultCard">
+    <div class="card-title"><span class="card-step">4</span> 获取结果</div>
+    <div id="resultList"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+let parsedAccounts = [];
+
+// ── 文件上传 ──
+document.getElementById("fileInput").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  document.getElementById("fileName").textContent = file.name;
+  const text = await file.text();
+  document.getElementById("textInput").value = text;
+});
+
+// ── 解析账号 ──
+async function parseAccounts() {
+  const text = document.getElementById("textInput").value.trim();
+  if (!text) {
+    showToast("请粘贴账号或上传文件", "error");
+    return;
+  }
+
+  try {
+    const resp = await fetch("/api/accounts/parse", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || "解析失败");
+
+    parsedAccounts = data.accounts;
+    renderAccounts();
+    document.getElementById("previewCard").classList.remove("hidden");
+    showToast(`解析完成，共 ${parsedAccounts.length} 个账号`, "success");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+// ── 渲染账号表格 ──
+function renderAccounts() {
+  const tbody = document.getElementById("accountTbody");
+  tbody.innerHTML = "";
+
+  let pending = 0;
+  let done = 0;
+  let failed = 0;
+
+  for (const acc of parsedAccounts) {
+    const tr = document.createElement("tr");
+    const statusBadge = renderBadge(acc.status);
+    const lastResult = acc.reason || (acc.lastAttemptAt ? formatDate(acc.lastAttemptAt) : "-");
+
+    let tokenCell;
+    if (acc.tokenFile) {
+      tokenCell = `<a class="btn btn-outline btn-sm" href="/api/download/${encodeURIComponent(acc.tokenFile)}" download>下载</a>`;
+    } else {
+      tokenCell = '<span style="color: var(--text-muted); font-size: 13px;">-</span>';
+    }
+
+    tr.innerHTML = `
+      <td>${acc.email}</td>
+      <td>${statusBadge}</td>
+      <td>${tokenCell}</td>
+      <td style="color: var(--text-muted); font-size: 13px;">${escapeHtml(lastResult)}</td>
+      <td style="color: var(--text-muted);">${acc.attempts || 0}</td>
+    `;
+    tbody.appendChild(tr);
+
+    if (acc.status === "succeeded") done++;
+    else if (acc.status === "failed_permanent" || acc.status === "cooldown") failed++;
+    else pending++;
+  }
+
+  document.getElementById("tableSummary").textContent =
+    `共 ${parsedAccounts.length} 个账号，已成功 ${done}，待处理 ${pending}，失败 ${failed}`;
+
+  // 仅当有待处理或失败账号时显示"开始处理"按钮
+  const runBtn = document.getElementById("runBtn");
+  if (pending > 0 || failed > 0) {
+    runBtn.classList.remove("hidden");
+  } else {
+    runBtn.classList.add("hidden");
+  }
+}
+
+function renderBadge(status) {
+  switch (status) {
+    case "succeeded": return '<span class="badge badge-success">成功</span>';
+    case "failed_permanent": return '<span class="badge badge-danger">失败</span>';
+    case "cooldown": return '<span class="badge badge-cooldown">冷却中</span>';
+    default: return '<span class="badge badge-pending">待处理</span>';
+  }
+}
+
+function escapeHtml(str) {
+  if (!str) return "-";
+  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").slice(0, 80);
+}
+
+function formatDate(iso) {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  return `${d.getMonth() + 1}-${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+// ── 启动批次处理 ──
+// 注意：前端 parseAccounts 时密码被隐藏了，所以需要从文本框重新解析
+// 把原始文本一起传给后端，后端重新解析获得完整账号（含密码）
+async function startBatch() {
+  const text = document.getElementById("textInput").value.trim();
+  if (!text) {
+    showToast("请先导入账号", "error");
+    return;
+  }
+
+  const btn = document.getElementById("runBtn");
+  btn.disabled = true;
+  btn.textContent = "处理中...";
+
+  // 重新解析拿到含密码的完整账号列表
+  try {
+    const parseResp = await fetch("/api/accounts/parse", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    const parseData = await parseResp.json();
+    if (!parseResp.ok) throw new Error(parseData.error || "解析失败");
+
+    // 前端拿到的 password 是 ***，需要把原始文本传给 /api/run 让后端重新解析
+    const runResp = await fetch("/api/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),  // 传原始文本，后端重新解析拿密码
+    });
+    const runData = await runResp.json();
+    if (!runResp.ok) throw new Error(runData.error || "启动失败");
+
+    document.getElementById("previewCard").classList.add("hidden");
+    document.getElementById("progressCard").classList.remove("hidden");
+    pollStatus();
+  } catch (err) {
+    showToast(err.message, "error");
+    btn.disabled = false;
+    btn.textContent = "开始处理";
+  }
+}
+
+// ── 修正：/api/run 接受 text 而非 accounts ──
+// 需要改 server.ts 里的 /api/run 接口，但这里先做好前端兼容
+// 实际上传的是 text，后端自己解析
+
+// ── 轮询进度 ──
+let pollTimer = null;
+
+function pollStatus() {
+  pollTimer = setInterval(async () => {
+    try {
+      const resp = await fetch("/api/status");
+      const p = await resp.json();
+
+      const pct = p.total > 0 ? Math.round((p.processed / p.total) * 100) : 0;
+      document.getElementById("progressText").textContent =
+        p.done ? "已完成" : `处理中... ${p.processed}/${p.total} ${p.currentEmail ? "(" + p.currentEmail + ")" : ""}`;
+      document.getElementById("progressPercent").textContent = pct + "%";
+      document.getElementById("progressFill").style.width = pct + "%";
+      document.getElementById("statSuccess").textContent = p.succeeded;
+      document.getElementById("statFail").textContent = p.failed;
+
+      if (p.done) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+        if (p.succeeded > 0) {
+          await loadResults();
+        } else {
+          showToast("全部失败，无结果可下载", "error");
+        }
+      }
+    } catch (err) {
+      console.error("Poll error:", err);
+    }
+  }, 1000);
+}
+
+// ── 加载结果文件 ──
+async function loadResults() {
+  try {
+    const resp = await fetch("/api/results");
+    const data = await resp.json();
+    const list = document.getElementById("resultList");
+    list.innerHTML = "";
+
+    if (data.files.length === 0) {
+      list.innerHTML = '<div class="empty-hint">暂无结果文件</div>';
+    } else {
+      for (const f of data.files) {
+        const div = document.createElement("div");
+        div.className = "result-item";
+        div.innerHTML = `
+          <div>
+            <div class="result-name">${f.name}</div>
+            <div class="result-size">${formatFileSize(f.size)}　生成时间：${formatGenTime(f.createdAt)}</div>
+          </div>
+          <a class="btn btn-outline btn-sm" href="/api/download/${f.name}" download>下载</a>
+        `;
+        list.appendChild(div);
+      }
+    }
+
+    document.getElementById("resultCard").classList.remove("hidden");
+    showToast("处理完成", "success");
+  } catch (err) {
+    showToast("加载结果失败", "error");
+  }
+}
+
+function formatFileSize(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+function formatGenTime(ms) {
+  if (!ms) return "-";
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+// ── toast ──
+let toastTimer = null;
+function showToast(msg, type) {
+  const toast = document.getElementById("toast");
+  toast.textContent = msg;
+  toast.className = "toast toast-" + (type || "") + " show";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove("show"), 3000);
+}
+</script>
+</body>
+</html>

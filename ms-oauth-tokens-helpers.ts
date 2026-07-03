@@ -64,17 +64,25 @@ export interface PkcePair {
 }
 
 export function windowsPasskeyPromptTitles(): string[] {
-  return ["Windows \u5b89\u5168\u4e2d\u5fc3", "Windows Security", "\u4fdd\u5b58\u901a\u884c\u5bc6\u94a5", "Save passkey"];
+  return [
+    "Windows \u5b89\u5168\u4e2d\u5fc3",
+    "Windows Security",
+    "\u4fdd\u5b58\u901a\u884c\u5bc6\u94a5",
+    "\u901a\u884c\u5bc6\u94a5",
+    "login.microsoft.com \u7684\u901a\u884c\u5bc6\u94a5",
+    "Save passkey",
+    "Passkey",
+  ];
 }
 
 export function windowsPasskeyCancelButtonNames(): string[] {
-  return ["\u53d6\u6d88", "Cancel"];
+  return ["\u53d6\u6d88", "Cancel", "\u4e0d\u4fdd\u5b58", "Don\u2019t save", "Don't save"];
 }
 
 export function passkeyPromptDismissPolicy(): { maxMs: number; pollMs: number } {
   return {
-    maxMs: 15_000,
-    pollMs: 500,
+    maxMs: 45_000,
+    pollMs: 250,
   };
 }
 

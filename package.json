@@ -5,13 +5,16 @@
   "type": "module",
   "scripts": {
     "start": "tsx ms-oauth-tokens.ts",
+    "web": "tsx server.ts",
     "build": "tsc -p tsconfig.json",
     "test": "tsx --test --test-concurrency=1 ms-oauth-tokens-helpers.test.ts"
   },
   "dependencies": {
+    "express": "^4.21.2",
     "playwright-core": "^1.61.0"
   },
   "devDependencies": {
+    "@types/express": "^5.0.0",
     "@types/node": "^22.10.2",
     "tsx": "^4.19.2"
   }
