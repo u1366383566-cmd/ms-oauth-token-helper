@@ -1,0 +1,7 @@
+# accounts.txt 示例文件
+# 每行一个账号，格式: email----password
+# 以 # 开头的行会被忽略
+#
+# 示例:
+user1@outlook.com----MyPassword123
+user2@hotmail.com----AnotherPass456
